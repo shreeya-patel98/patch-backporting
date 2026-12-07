@@ -1,7 +1,11 @@
-# ciq-portgpt: plan
+# kport: plan
+
+**kport** — autonomous CVE backporting for CIQ kernels. A system, not a single agent:
+triage + backport agent (PortGPT on Claude) + gates + a test set (**kport-bench**).
 
 Goal: when a CVE (and maybe an exploit) comes in, find which CIQ branches are affected and
 produce correct backports in CIQ format — **or say it can't, and why**.
+End goal: no human work for any CVE. Autonomy is earned tier by tier, measured on kport-bench.
 
 Full details, evidence and lessons: [PLAN-details.md](PLAN-details.md)
 
@@ -22,6 +26,18 @@ Full details, evidence and lessons: [PLAN-details.md](PLAN-details.md)
 | 5 | **Verify:** push branch → kernel CI (build, boot, kselftest, LTP) | Kernel CI; **engineer approves push** |
 | 6 | **Package + learn:** PR text, summary, record outcome, add lesson | Claude |
 
+## How kport learns
+Every wrong answer is a lesson, not just a failure:
+1. **See the mistake** — compare kport's patch with the engineer's merged patch.
+2. **Find why** — missing info (prereq, stable backport, rename), missing check, or bad reasoning.
+3. **Fix the root cause** — add a lesson (rule), add past backports as examples
+   (similar cases from our history), or add a check/tool that catches that mistake.
+4. **Re-run kport-bench** — the fix must help and must not break other cases.
+
+Learn only from **dev** cases; **held-out** cases stay unseen so scores stay honest.
+After go-live, every engineer correction becomes a new lesson and a new test case.
+(We don't retrain Claude — kport learns through our lessons, examples and checks.)
+
 ## Difficulty tiers
 | Tier | Case | Tool does it? |
 |---|---|---|
@@ -36,17 +52,25 @@ Full details, evidence and lessons: [PLAN-details.md](PLAN-details.md)
 ## Status
 - Done: PortGPT on Claude, builds in branch CI images, CIQ commit format, cost caps,
   wrong-function check, eval harness. Blind test: 6/10 correct (all 4 misses compiled fine).
+- kport-bench v0 (`ciq/kport-bench/mine_cases.py`): 3050 CVE commits from 1567 merged PRs
+  (2024-09 → now), 634 non-clean, 236 of those held out (merged after June 2026).
+  RLC rebase PRs and Rebuild_History imports excluded.
 
 ## Phases
-1. **Exposure table** — mostly scripts; test by replaying the NebuSec batch (known answers)
-2. **Checks** — no-invented-code, symbols, kABI, follow-up fixes, duplicate work, commit format
-3. **Backport ladder** — PortGPT limited to upstream-sourced code; held-out eval set
-4. **Integration** — Jira intake, shadow mode on live tickets, PR creation
-
-Rollout: only after 100% correct output on two held-out runs, then shadow mode, tier by tier.
+| # | Phase | Result |
+|---|---|---|
+| 0 | **kport-bench** — test set from merged PRs, labelled by tier | Every later phase is measured on it |
+| 1 | **Exposure table** — fixed? bug present? config? reachable? duplicate work? | First fully automatic piece |
+| 2 | **Checks** — no-invented-code, symbols, kABI, follow-ups, commit format, reviewer | Replace human review |
+| 3 | **Backport ladder** — cherry-pick → stable/CentOS precedent → prereqs → fragments | Covers T1–T4 |
+| 4 | **Integration** — Jira intake, shadow mode, PR creation, kernel CI | End to end, humans approve |
+| 5 | **Remove approval per tier** — after 100% on two held-out runs + shadow mode | No human for that tier |
+| 6 | **Stronger proof** — exploit repro before/after, KASAN | Needed for harder tiers |
+| 7 | **Hand adaptation (T5)** | Backed by phase 6 proof |
+| 8 | **Hardest cases (T6)** — embargo, large series, KVM/mm/x86 entry | Last; needs embargo policy |
 
 ## Later
-Reviewing colleagues' PRs · reproducing exploits before/after patch · KASAN stage
+Reviewing colleagues' PRs (exploit repro and KASAN are phase 6)
 
 ## Open questions
 Embargo policy for API use · team API key · where the diffofdiffs bot can run
