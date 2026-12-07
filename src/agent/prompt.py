@@ -72,6 +72,8 @@ below is the patch you need to backport:
 ```
 You only need to generate the corresponding patch for this hunk, do not additionally generate the hunks mentioned in other commit messages.
 
+{precedents}
+
 To make it convenient for you to view the patch similar location code, the following will give you the similar code blocks that were matched in older version.
 
 {similar_block}
@@ -107,6 +109,8 @@ Below is the patch you need to backport:
 ```diff
 {new_patch}
 ```
+
+{precedents}
 
 According to the patch above, I have formed a patch that can be applied to the target release. I need your help to VALIDATE and REVISE the patch until it could really fix the vuln.
 Below is the patch I form, we call it complete_patch: 

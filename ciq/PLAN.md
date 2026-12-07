@@ -62,7 +62,7 @@ After go-live, every engineer correction becomes a new lesson and a new test cas
 | 0 | **kport-bench** — test set from merged PRs, labelled by tier | Every later phase is measured on it |
 | 1 | **Exposure table** — fixed? bug present? config? reachable? duplicate work? | First fully automatic piece |
 | 2 | **Checks** — no-invented-code, symbols, kABI, follow-ups, commit format, reviewer | Replace human review |
-| 3 | **Backport ladder** — cherry-pick → stable/CentOS precedent → prereqs → fragments | Covers T1–T4 |
+| 3 | **Backport ladder** — cherry-pick → precedent (CIQ sibling, CentOS Stream, stable) → prereqs → fragments. Sources: mainline, maintainer/next trees, lore patches via `b4` (unmerged: record version, watch for v2/merge, engineer-led) | Covers T1–T4 |
 | 4 | **Integration** — Jira intake, shadow mode, PR creation, kernel CI | End to end, humans approve |
 | 5 | **Remove approval per tier** — after 100% on two held-out runs + shadow mode | No human for that tier |
 | 6 | **Stronger proof** — exploit repro before/after, KASAN | Needed for harder tiers |

@@ -169,6 +169,107 @@ def build_commit_message(repo, sha, cve, jira, upstream_diff, cve_tag):
             + f"\n(cherry picked from commit {sha})\n\tSigned-off-by: {signer}\n")
 
 
+PRECEDENT_HEADER = """EXISTING BACKPORTS of this same upstream commit to other older kernels (by CIQ engineers,
+CentOS Stream/RHEL or linux-stable maintainers). They show how others resolved the same conflicts.
+Where the target code matches a precedent, reproduce its adaptation instead of inventing a new one.
+Do not copy changes that only make sense in the other tree, and do not add code from later commits.
+"""
+
+
+def coverage_gap(repo, sha, cand, target):
+    """Upstream (file, function) changes that exist in our tree but the precedent does not touch.
+    A precedent made for an older tree may drop hunks for code its tree lacks but ours has."""
+    sys.path.insert(0, str(PORTGPT_SRC))
+    from tools.anchors import anchors_of
+    flat = lambda d: {(f, a) for f, anc in d.items() for a in anc}
+    up = flat(anchors_of(git_cpp(repo, "show", "-U0", "--format=", sha)))
+    pc = flat(anchors_of(git_cpp(cand["repo"], "show", "-U0", "--format=", cand["commit"])))
+    pc_files = {f for f, _ in pc}
+    gap = []
+    for f, fn in sorted(up - pc):
+        if f.startswith("ciq/"):
+            continue
+        exists = subprocess.run(["git", "cat-file", "-e", f"{target}:{f}"], cwd=repo,
+                                capture_output=True).returncode == 0
+        if not exists:
+            continue                                   # file absent here: dropping is fine
+        if f not in pc_files:
+            gap.append(f)                              # whole file skipped by the precedent
+        elif not fn.startswith("<") and subprocess.run(
+                ["git", "grep", "-q", "-w", fn.split()[-1], target, "--", f], cwd=repo).returncode == 0:
+            gap.append(f"{f}:{fn}")                    # function exists here, precedent didn't touch it
+    return list(dict.fromkeys(gap))
+
+
+def git_cpp(repo, *args):
+    """git with C function names in hunk headers (needed by anchors_of)."""
+    attrs = Path("/tmp/kport-cpp-attributes")
+    attrs.write_text("*.c diff=cpp\n*.h diff=cpp\n")
+    return subprocess.run(["git", "-c", f"core.attributesFile={attrs}", *args], cwd=repo,
+                          capture_output=True, text=True).stdout
+
+
+def use_precedent(a, sha, target, repo, wt, run, patch_file):
+    """Try a clean-applying precedent (build-checked); otherwise return the top ones as prompt text."""
+    sys.path.insert(0, str(HERE))
+    import precedent as P
+    before = None
+    if a.precedent_before:
+        from datetime import datetime
+        before = int(datetime.fromisoformat(a.precedent_before.replace("Z", "+00:00")).timestamp())
+    try:
+        cands = P.find(sha, before, a.exclude_family, target, repo)
+    except FileNotFoundError:
+        print("[ciq-portgpt] no precedent index (run ciq/precedent.py index)")
+        return "", []
+    if not cands:
+        print("[ciq-portgpt] no existing backports found")
+        return "", ["PRECEDENT: none found"]
+    for c in cands[:5]:
+        print(f"[ciq-portgpt] precedent {c['source']:16} {c['commit'][:12]} applies={c['applies']} conflicts={c['conflicts']}")
+    raw = lambda r, *x: subprocess.run(["git", *x], cwd=r, capture_output=True, text=True).stdout
+    best, gap = cands[0], []
+    for c in cands:
+        if not c["applies"]:
+            break
+        g = coverage_gap(repo, sha, c, target)
+        if not g:
+            best, gap = c, []
+            break
+        print(f"[ciq-portgpt] precedent {c['source']} {c['commit'][:12]} skips upstream changes that exist here: {', '.join(g[:5])}")
+        if c is cands[0]:
+            gap = g
+    if best["applies"] and not gap and not patch_file.exists():
+        p = raw(best["repo"], "format-patch", "-1", "--stdout", best["commit"], "--", ".", ":(exclude)ciq")
+        git(wt, "checkout", "-q", "--detach", target)
+        git(wt, "reset", "-q", "--hard")
+        ok = subprocess.run(["git", "apply", "-"], cwd=wt, input=p, capture_output=True, text=True).returncode == 0
+        b = subprocess.run(["bash", str(run / "build.sh")], cwd=wt, capture_output=True, text=True) if ok else None
+        diff = raw(wt, "diff") if ok else ""
+        ok = ok and bool(diff.strip())
+        if ok and b.returncode == 0:
+            patch_file.write_text(diff)
+            (run / "PRECEDENT").write_text(f"{best['source']} {best['commit']}\n")
+            print(f"[ciq-portgpt] used precedent {best['source']} {best['commit'][:12]} (applies cleanly, builds)")
+            note = [f"PRECEDENT: used {best['source']} backport {best['commit'][:12]} as-is (clean apply + build)"]
+        else:
+            print(f"[ciq-portgpt] precedent {best['commit'][:12]} applies but did not build; falling back to agent")
+            note = [f"PRECEDENT: {best['source']} {best['commit'][:12]} applied but failed to build"]
+        git(wt, "reset", "-q", "--hard")
+        git(wt, "clean", "-fdq")
+        if ok and b.returncode == 0:
+            return "", note
+    else:
+        note = [f"PRECEDENT: {best['source']} {best['commit'][:12]} not used as-is; misses: {', '.join(gap[:5])}"] if gap else []
+    parts = [PRECEDENT_HEADER]
+    for c in cands[:2]:
+        d = raw(c["repo"], "show", "--format=", c["commit"], "--", ".", ":(exclude)ciq").splitlines()
+        if len(d) > 250:
+            d = d[:250] + [f"[... {len(d) - 250} more lines ...]"]
+        parts.append(f"### {c['source']} {c['commit'][:12]}\n```diff\n" + "\n".join(d) + "\n```")
+    return "\n".join(parts), note + [f"PRECEDENT: shown to agent: " + ", ".join(f"{c['source']} {c['commit'][:12]}" for c in cands[:2])]
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("sha", help="upstream fix commit (must exist in kernel-src-tree, e.g. on origin/kernel-mainline)")
@@ -188,6 +289,13 @@ def main():
     ap.add_argument("--branch-prefix", default="{shreeya}_")
     ap.add_argument("--fresh", action="store_true", help="discard previous results for this run")
     ap.add_argument("--no-commit", action="store_true", help="stop after producing backport.patch")
+    ap.add_argument("--no-precedent", action="store_true", help="don't look for existing backports")
+    ap.add_argument("--worktree", default="kst", help="worktree name under --work (parallel runs need distinct names)")
+    ap.add_argument("--run-tag", help="suffix for the run dir (parallel runs of the same branch+CVE)")
+    ap.add_argument("--build-dir", help="out-of-tree build dir to reuse (default: per branch+target)")
+    ap.add_argument("--jobs", type=int, default=os.cpu_count())
+    ap.add_argument("--precedent-before", help="ISO time; only use backports committed before it (evaluation)")
+    ap.add_argument("--exclude-family", help="ignore precedents from this CIQ branch family (evaluation)")
     a = ap.parse_args()
 
     repo, work = Path(a.repo), Path(a.work)
@@ -214,7 +322,7 @@ def main():
             sys.exit(f"Missing build image {image}; build it from {HERE/'containers'}")
 
     # 1. isolated worktree
-    wt = work / "kst"
+    wt = work / a.worktree
     if not (wt / ".git").exists():
         work.mkdir(parents=True, exist_ok=True)
         git(repo, "worktree", "add", "--detach", str(wt), target)
@@ -222,15 +330,21 @@ def main():
         git(wt, "reset", "--hard")
 
     # 2. run dir with build.sh + config
-    run = work / "runs" / f"{a.branch}-{a.cve}"
+    run = work / "runs" / (f"{a.branch}-{a.cve}" + (f"-{a.run_tag}" if a.run_tag else ""))
     run.mkdir(parents=True, exist_ok=True)
     if a.fresh:
-        for stale in ("backport.patch", "UPSTREAM_DIFF"):
+        for stale in ("backport.patch", "UPSTREAM_DIFF", "PRECEDENT", "REVIEW_NOTES"):
             (run / stale).unlink(missing_ok=True)
     (run / "build.sh").write_text(BUILD_SH.format(
-        flavor=flavor, image=image, jobs=os.cpu_count(),
-        out=shlex.quote(str(work / f"build-{a.branch}-{target[:12]}"))))
+        flavor=flavor, image=image, jobs=a.jobs,
+        out=shlex.quote(a.build_dir or str(work / f"build-{a.branch}-{target[:12]}"))))
+    # 2b. precedent search (lesson #1: start from an existing backport of the same commit)
+    patch_file = run / "backport.patch"
+    prec_text, prec_notes = "", []
+    if not a.no_precedent:
+        prec_text, prec_notes = use_precedent(a, sha, target, repo, wt, run, patch_file)
     cfg = {
+        "precedents": prec_text,
         "project": "kernel", "project_url": "https://github.com/ctrliq/kernel-src-tree",
         "new_patch": sha, "new_patch_parent": parent, "target_release": target,
         "tag": a.cve, "sanitizer": "", "error_message": "",
@@ -245,7 +359,6 @@ def main():
     print(f"[ciq-portgpt] run dir: {run}")
 
     # 3. PortGPT (skipped if this run already produced a validated patch)
-    patch_file = run / "backport.patch"
     r = subprocess.CompletedProcess([], 0)
     if patch_file.exists():
         print("[ciq-portgpt] reusing existing validated patch (use --fresh to redo)")
@@ -256,6 +369,9 @@ def main():
         sys.exit(f"[ciq-portgpt] PortGPT did not produce a validated patch. Logs: {PORTGPT_SRC.parent/'logs'}")
     print(f"[ciq-portgpt] validated patch: {patch_file}")
     notes = run / "REVIEW_NOTES"
+    if prec_notes:
+        with open(notes, "a") as f:
+            f.write("\n".join(prec_notes) + "\n")
     if notes.exists() and notes.read_text().strip():
         print("[ciq-portgpt] reviewer notes (function-anchor check):")
         for n in notes.read_text().strip().splitlines():

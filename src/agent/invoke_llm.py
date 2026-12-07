@@ -104,6 +104,7 @@ def do_backport(
                     "new_patch": pp,
                     "target_release": data.target_release,
                     "similar_block": similar_block,
+                    "precedents": getattr(data, "precedents", "") or "",
                 },
                 {"logfile": logfile} if data.provider == "anthropic" else {"callbacks": [log_handler]},
             )
@@ -162,6 +163,7 @@ def do_backport(
             "new_patch": patch,
             "complete_patch": complete_patch,
             "compile_ret": validate_ret,
+            "precedents": getattr(data, "precedents", "") or "",
         },
         {"logfile": logfile} if data.provider == "anthropic" else {"callbacks": [log_handler]},
     )

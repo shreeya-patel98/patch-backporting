@@ -29,7 +29,7 @@ QUERY = """query($endCursor: String) {
     }
   }
 }"""
-HDR = re.compile(r"^(jira|cve|cve-pre|cve-bf|commit-author|commit|upstream-diff)\b\s*(.*)$")
+HDR = re.compile(r"^(jira|cve-pre|cve-bf|cve|commit-author|commit-source|commit-note|commit|upstream-diff)(?:\s+(.*)|\s*)$")
 SHA = re.compile(r"\b[0-9a-f]{12,40}\b")
 PRECEDENT = re.compile(r"stable|linux-\d|\d\.\d+\.y|centos|rhel|red hat|backport", re.I)
 
@@ -78,7 +78,7 @@ def headers(body):
         m = HDR.match(l)
         if not m or m.group(1) in h:
             continue
-        val = m.group(2).strip()
+        val = (m.group(2) or "").strip()
         if m.group(1) == "upstream-diff":          # take continuation lines too
             cont = []
             for nl in lines[i + 1:i + 15]:
@@ -129,7 +129,7 @@ def label(repo, sha, up, note):
     return kind, extra
 
 
-def tier_guess(kind, note):
+def tier_guess(kind, note, source=""):
     """Automatic, UNVERIFIED tier hint (see PLAN.md tiers)."""
     if kind == "no-upstream":
         return "none"                   # no mainline commit (e.g. pre-merge errata fixes)
@@ -137,6 +137,8 @@ def tier_guess(kind, note):
         return "T1"
     if kind in ("identical", "context-only", "dropped-hunks"):
         return "T2"
+    if source and kind == "changed":
+        return "T3"                     # commit-source names a precedent (stable/CentOS/sha)
     if note and PRECEDENT.search(note):
         return "T3"
     if note and len(SHA.findall(note)) >= 1:
@@ -177,6 +179,7 @@ def main():
                 skipped["commit:no-cve-header"] += 1; continue
             up = (SHA.findall(h.get("commit", "")) or [None])[0]
             note = h.get("upstream-diff", "")
+            source = h.get("commit-source", "")
             kind, extra = label(a.repo, sha, up, note)
             rows.append({
                 "id": f"{pr['number']}-{pos}", "pr": pr["number"], "pr_pos": pos,
@@ -186,7 +189,8 @@ def main():
                 "sha": sha, "start": sha + "^", "upstream": up,
                 "tag": tag, "cve": h[tag].split()[0] if h[tag] else None,
                 "subject": body.splitlines()[0], "upstream_diff": note,
-                "kind": kind, "tier_guess": tier_guess(kind, note), **extra})
+                "kind": kind, "commit_source": source,
+                "tier_guess": tier_guess(kind, note, source), **extra})
 
     path = os.path.join(a.out, "cases.jsonl")
     with open(path, "w") as f:

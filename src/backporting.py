@@ -71,6 +71,7 @@ def load_yml(file_path: str):
     data.max_iter_patch = config.get("max_iter_patch", 10)
     data.anthropic_fallback = config.get("anthropic_fallback", True)
     data.tag = config.get("tag")
+    data.precedents = config.get("precedents", "")
 
     # Azure OpenAI configuration (optional)
     data.use_azure = config.get("use_azure", False)
